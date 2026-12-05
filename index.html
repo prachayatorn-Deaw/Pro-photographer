@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Angle Perfect Camera</title>
+<style>
+:root{--bg:#101214;--panel:#1b1f23;--line:#31373d;--fg:#f1f3f2;--dim:#98a2a8;--warn:#ffc53d;--go:#2ee07a}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,'Noto Sans Thai',sans-serif;overscroll-behavior:none}
+button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px;cursor:pointer}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+button:focus-visible{outline:2px solid var(--warn);outline-offset:2px}
+[hidden]{display:none!important}
+#app{display:flex;flex-direction:column;height:100dvh;max-width:560px;margin:auto;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.row{display:flex;gap:6px;align-items:center;padding:6px 10px}
+.scroll{overflow-x:auto;scrollbar-width:none;flex-shrink:0}.scroll>*{flex:0 0 auto;white-space:nowrap}
+.sp{flex:1}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative}
+canvas#view{max-width:100%;max-height:100%;aspect-ratio:4/5;background:#000}
+#msg{padding:4px 12px;text-align:center;min-height:50px;flex-shrink:0}
+#msg b{display:block;font-size:17px;color:var(--warn)}#msg.go b{color:var(--go)}
+#msg span{color:var(--dim);font-size:12px}
+#chips span{border:1px solid var(--line);border-radius:99px;padding:2px 10px;font-size:12px;color:var(--warn)}
+#chips span.ok{color:var(--go);border-color:var(--go)}
+#bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:8px 12px 12px;flex-shrink:0}
+#bar>div{display:flex;gap:6px;flex-wrap:wrap}#bar>div:last-child{justify-content:flex-end}
+#shot{width:76px;height:76px;border-radius:50%;border:4px solid var(--line);background:#6a737a;color:#fff;font-weight:700;padding:0}
+#shot.go{background:var(--go);border-color:#c9ffdf;color:#062b15;animation:pulse 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 10px rgba(46,224,122,.18)}}
+@media (prefers-reduced-motion:reduce){#shot.go{animation:none}}
+.over{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px;text-align:center;z-index:5;overflow:auto}
+.over h1{font-size:30px}.over p{color:var(--dim);max-width:34ch}
+.big{padding:14px 28px;font-size:17px;min-width:240px}.prim{background:var(--go);color:#062b15;border-color:var(--go);font-weight:700}
+#result img{max-width:100%;max-height:70vh}
+a.big{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;text-decoration:none}
+#styles button{padding:8px 10px}
+#pad{justify-content:center;flex-wrap:wrap;flex-shrink:0}#pad button{padding:5px 9px;font-size:12px}
+</style></head><body>
+<div id="app">
+ <div class="row scroll" id="styles">
+  <button data-s="all" aria-pressed="true">All styles</button><button data-s="min">Minimal</button><button data-s="teen">Teen Magazine</button>
+  <span class="sp"></span><button id="next">Next</button>
+ </div>
+ <div class="row scroll" id="presets"></div>
+ <div id="stage"><canvas id="view" width="720" height="900"></canvas></div>
+ <div id="msg" role="status"><b>Getting ready</b><span></span></div>
+ <div class="row scroll" id="chips"></div>
+ <div class="row" id="pad" hidden>
+  <button id="follow">Auto-follow arrows</button>
+  <button data-d="left">Pan left</button><button data-d="right">Pan right</button><button data-d="up">Tilt up</button><button data-d="down">Tilt down</button>
+  <button data-d="raise">Raise</button><button data-d="lower">Lower</button><button data-d="closer">Closer</button><button data-d="back">Back</button>
+  <button data-d="rollCCW">Roll CCW</button><button data-d="rollCW">Roll CW</button>
+  <button data-d="turnL">Model ↺</button><button data-d="turnR">Model ↻</button><button data-d="pose">Sit/Stand</button>
+ </div>
+ <div id="bar">
+  <div><button id="zoom">1x</button><button id="flip">Flip</button></div>
+  <button id="shot" aria-label="Take photo">SHOOT</button>
+  <div><button id="auto" aria-pressed="false">Auto shot</button><button id="voice" aria-pressed="false">Voice</button></div>
+ </div>
+</div>
+<div class="over" id="start">
+ <h1>Angle Perfect</h1>
+ <p>Point at your model and follow the arrows. When the button turns green, shoot. Images are processed on your device.</p>
+ <button class="big prim" id="goCam">Open camera</button>
+ <button class="big" id="goDemo">Try demo mode</button>
+ <p id="err" style="color:var(--warn)"></p>
+</div>
+<div class="over" id="result" hidden>
+ <img id="photo" alt="Captured photo">
+ <button class="big prim" id="save">Save photo</button>
+ <button class="big" id="again">Keep shooting</button>
+</div>
+<video id="video" playsinline muted hidden></video>
+<script>
+/* ===== Angle engine: pure logic, no UI ===== */
+const D2R = Math.PI/180;
+const LONG_FOV = 68;               // approx. long-edge field of view of a phone rear camera
+
+/* dist: close, half, full, far
+      size = measured span as a fraction of frame height, ax/ay = anchor position in frame
+      cam = camera height relative to the model body, view = side of the model facing the camera */
+const P = (id,style,name,pose,view,dist,size,ax,ay,cam,roll,tip) =>
+  ({id,style,name,pose,view,dist,size,ax,ay,cam,roll,tip});
+const PRESETS = [
+ P('m1','min','Negative Space on Thirds','stand','front','far', .45,.33,.86,'hip',0,'Plain wall or sky; keep the right side empty'),
+ P('m2','min','Centered Symmetry','stand','front','full',.72,.50,.90,'waist',0,'Stand straight, arms relaxed, one-color backdrop'),
+ P('m3','min','Small in a Big Space','stand','any','far', .30,.67,.82,'chest',0,'Let the scene lead; keep the horizon level'),
+ P('m4','min','Left Profile','any','left','half',.62,.62,.34,'eye',0,'Look straight ahead; leave space in front of the face'),
+ P('m5','min','Right Profile','any','right','half',.62,.38,.34,'eye',0,'Look straight ahead; leave space in front of the face'),
+ P('m6','min','Still Sit, Low Center','sit','front','full',.52,.50,.88,'chest',0,'Sit on a plain box or bench; leave room above'),
+ P('m7','min','Seated Left Side','sit','left','full',.55,.60,.86,'chest',0,'Back straight, hands in lap'),
+ P('m8','min','Quiet Close-up','any','front','close',.34,.50,.38,'eye',0,'Soft side light, plain backdrop'),
+ P('t1','teen','Long Legs, Low Angle','stand','front','full',.82,.50,.94,'knee',0,'Step one foot toward the camera'),
+ P('t2','teen','Magazine Cover','any','front','half',.66,.50,.37,'chest',0,'Leave headroom for a cover title'),
+ P('t3','teen','Left 3/4 Turn','stand','left34','half',.68,.55,.33,'chest',0,'Angle the shoulders, touch hair or collar'),
+ P('t4','teen','Right 3/4 Turn','stand','right34','half',.68,.45,.33,'chest',0,'Weight on the back leg, chin slightly down'),
+ P('t5','teen','Side Walk, Left','stand','left','full',.74,.62,.91,'hip',0,'Long stride, swing arms, leave space ahead'),
+ P('t6','teen','Side Walk, Right','stand','right','full',.74,.38,.91,'hip',0,'Long stride, swing arms, leave space ahead'),
+ P('t7','teen','Floor Sit, Looking Up','sit','any','full',.62,.50,.86,'above',0,'Lift the face slightly, legs out diagonally'),
+ P('t8','teen','Chill Sit, Right 3/4','sit','right34','half',.64,.45,.36,'chest',0,'Elbow on knee, lean in a little'),
+ P('t9','teen','Playful Tilt','stand','any','half',.68,.50,.35,'chest',10,'Big smile, keep moving'),
+ P('t10','teen','Bright Close-up','any','any','close',.38,.50,.40,'above',0,'Camera slightly above the eyes')
+];
+const STYLE_NAME = {min:'Minimal', teen:'Teen Magazine'};
+const DIST_NAME = {close:'Close-up', half:'Half body', full:'Full body', far:'Wide'};
+const VIEW_NAME = {front:'facing front', left34:'3/4 showing left side', right34:'3/4 showing right side', left:'left side', right:'right side', back:'back', any:'any side'};
+const POSE_NAME = {sit:'Sit', stand:'Stand', any:'Any pose', unknown:'Unclear'};
+const CAM_NAME = {knee:'knee level', hip:'hip level', waist:'waist level', chest:'chest level', eye:'eye level', above:'above eye level'};
+const VIEW_YAW = {front:0, left34:42, right34:-42, left:80, right:-80};
+
+const mid = (a,b) => ({x:(a.x+b.x)/2, y:(a.y+b.y)/2, v:Math.min(a.v,b.v)});
+
+/* lm: 33 points in on-screen frame coordinates (0..1), world: 33 3D points */
+function measure(lm, world){
+  const g = i => ({x:lm[i].x, y:lm[i].y, v:lm[i].visibility ?? 1});
+  const nose=g(0), eye=mid(g(2),g(5)), sh=mid(g(11),g(12)), hip=mid(g(23),g(24)), knee=mid(g(25),g(26));
+  const ankA=g(27), ankB=g(28);
+  const foot = {x:(ankA.x+ankB.x)/2, y:Math.max(ankA.y,ankB.y), v:Math.max(ankA.v,ankB.v)};
+  const headTop = {x:nose.x, y:nose.y-(sh.y-nose.y)*0.9};
+  const torso = Math.max(0.02, hip.y-sh.y);
+  const points = {knee:knee.y, hip:hip.y, waist:hip.y-0.3*torso, chest:sh.y+0.25*torso, eye:eye.y, above:eye.y-0.35*torso};
+  let pose='unknown';
+  const w=world;
+  if (Math.max(g(25).v,g(26).v) > 0.5){
+    const drop = (h,k) => (w[k].y-w[h].y)/Math.max(1e-6, Math.hypot(w[k].x-w[h].x, w[k].y-w[h].y, w[k].z-w[h].z));
+    pose = (drop(23,25)+drop(24,26))/2 < 0.65 ? 'sit' : 'stand';
+  }
+  // positive yaw = the model's left side is visible
+  const yaw = Math.atan2(-(w[11].z-w[12].z), w[11].x-w[12].x)/D2R;
+  const a=Math.abs(yaw);
+  const view = a<22?'front' : a<62?(yaw>0?'left34':'right34') : a<125?(yaw>0?'left':'right') : 'back';
+  return {nose,eye,sh,hip,knee,foot,headTop,torso,points,pose,view,yaw,
+          valid: Math.max(sh.v,nose.v)>0.4};
+}
+
+function spanOf(m, dist){
+  if (dist==='close') return m.sh.y - m.headTop.y;
+  if (dist==='half')  return m.hip.y - m.headTop.y;
+  return m.foot.y - m.headTop.y;
+}
+function anchorOf(m, p){
+  if (p.dist==='close'||p.dist==='half') return {x:m.eye.x, y:m.eye.y};
+  return {x:m.hip.x, y:m.foot.y};
+}
+const yawError = (view, yaw) => view==='any' ? 0 : ((VIEW_YAW[view]-yaw+540)%360)-180;
+
+/* sensor: {roll, pitch} in degrees or null ; f: focal length in frame heights */
+function horizonY(pitch, f){ return 0.5 + f*Math.tan(pitch*D2R); }
+
+function evaluate(m, p, sensor, f, locked){
+  const k = locked ? 1.35 : 1;              // hysteresis so the green light does not flicker
+  const checks=[];
+  const add=(key,err,tol,dir,text)=>checks.push({key,err,tol,ok:Math.abs(err)<=tol*k,dir,text});
+  if (p.pose!=='any'){
+    // half and close shots often hide the knees, so an unreadable pose does not block
+    const fine = m.pose===p.pose || (m.pose==='unknown' && (p.dist==='half'||p.dist==='close'||m.foot.v<0.5));
+    add('pose', fine?0:2, 1, 'pose', p.pose==='sit'?'Ask the model to sit':'Ask the model to stand');
+  }
+  if (p.view!=='any'){
+    const e=yawError(p.view,m.yaw), tol=p.view==='front'?20:22;
+    add('view', e, tol, e>0?'turnL':'turnR', 'Model: turn to '+VIEW_NAME[p.view]+', or you circle '+(e>0?'right':'left'));
+  }
+  if (sensor){
+    const e=p.roll-sensor.roll;
+    add('roll', e, p.roll?4:2.5, e>0?'rollCW':'rollCCW', e>0?'Rotate camera clockwise':'Rotate camera counterclockwise');
+  }
+  const needFeet = p.dist==='full'||p.dist==='far';
+  const s=spanOf(m,p.dist);
+  if (needFeet && (m.foot.v<0.5 || m.foot.y>1.0)){
+    const roomy = s<=p.size*1.1;           // model is not too big, just aimed wrong
+    if (roomy && m.foot.y>0.98) add('feet', 2, 1, 'down', 'Tilt down to show the feet');
+    else if (roomy && m.foot.x<0.02) add('feet', 2, 1, 'left', 'Pan left to show the feet');
+    else if (roomy && m.foot.x>0.98) add('feet', 2, 1, 'right', 'Pan right to show the feet');
+    else add('feet', 2, 1, 'back', 'Step back until both feet show');
+  } else {
+    const e=Math.log(p.size/Math.max(s,0.01));
+    add('size', e, 0.11, e>0?'closer':'back', e>0?'Move closer':'Step back');
+  }
+  if (sensor){
+    const e=(horizonY(sensor.pitch,f)-m.points[p.cam])/m.torso;  // positive = camera too low
+    add('height', e, 0.28, e>0?'raise':'lower', (e>0?'Raise':'Lower')+' the camera to '+CAM_NAME[p.cam]);
+  }
+  const an=anchorOf(m,p);
+  const ex=an.x-p.ax, ey=an.y-p.ay;
+  add('x', ex, 0.055, ex<0?'left':'right', ex<0?'Pan left':'Pan right');
+  add('y', ey, 0.055, ey<0?'up':'down',   ey<0?'Tilt up':'Tilt down');
+  const score=Math.round(100*checks.reduce((t,c)=>t+(c.ok?1:Math.max(0,1-(Math.abs(c.err)/c.tol-1)/3)),0)/checks.length);
+  return {checks, ok:checks.every(c=>c.ok), score, anchor:an};
+}
+
+/* Auto selection: lowest cost = least adjustment from the current view */
+function rankPresets(m, style){
+  return PRESETS.filter(p=>style==='all'||p.style===style).map(p=>{
+    let c=0;
+    if (p.pose!=='any' && m.pose!=='unknown' && p.pose!==m.pose) c+=10;
+    if (p.pose==='sit' && m.pose==='unknown') c+=3;
+    c += p.view==='any' ? 0.5 : Math.abs(yawError(p.view,m.yaw))/25;
+    const needFeet=p.dist==='full'||p.dist==='far';
+    if (needFeet && m.foot.v<0.5) c+=2.5;
+    c += Math.abs(Math.log(p.size/Math.max(spanOf(m,p.dist),0.01)))*1.5;
+    c += Math.abs(anchorOf(m,p).x-p.ax);
+    return {p,c};
+  }).sort((a,b)=>a.c-b.c).map(o=>o.p);
+}
+
+/* ===== Simulated model (demo mode): metres, y up ===== */
+function simSubject(pose, yawDeg){
+  const J=Array.from({length:33},()=>[0,1,0]);
+  const set=(i,x,y,z=0)=>J[i]=[x,y,z];
+  const sit = pose==='sit', d = sit?0.45:0;
+  set(0,0,1.55-d,.10); set(2,.03,1.59-d,.08); set(5,-.03,1.59-d,.08);
+  set(11,.19,1.37-d); set(12,-.19,1.37-d);
+  set(13,.25,1.10-d); set(14,-.25,1.10-d); set(15,.27,.86-d); set(16,-.27,.86-d);
+  set(23,.11,.92-d); set(24,-.11,.92-d);
+  set(25,.11,.50, sit?.42:0); set(26,-.11,.50,sit?.42:0);
+  set(27,.12,.08, sit?.45:0); set(28,-.12,.08,sit?.45:0);
+  const c=Math.cos(yawDeg*D2R), s=Math.sin(yawDeg*D2R);
+  // +z = toward camera ; positive yaw brings the left shoulder (+x) closer
+  return J.map(([x,y,z])=>[x*c - z*s, y, x*s + z*c]);
+}
+/* cam: {x,h,d,pan,pitch,roll} ; aspect = width/height */
+function simProject(J, cam, f, aspect){
+  const pan=cam.pan*D2R, th=cam.pitch*D2R, r=cam.roll*D2R;
+  const lm=J.map(([x,y,z])=>{
+    const X=x-cam.x, Y=y-cam.h, Z=cam.d-z;
+    const xr=X*Math.cos(pan)-Z*Math.sin(pan), zr=X*Math.sin(pan)+Z*Math.cos(pan);
+    const yc=Y*Math.cos(th)-zr*Math.sin(th), zc=Y*Math.sin(th)+zr*Math.cos(th);
+    const u=f*xr/zc, v=-f*yc/zc;                      // in frame heights
+    const u2=u*Math.cos(r)+v*Math.sin(r), v2=-u*Math.sin(r)+v*Math.cos(r);
+    const px=0.5+u2/aspect, py=0.5+v2;
+    return {x:px,y:py,visibility:(zc>0.1&&px>-0.02&&px<1.02&&py>-0.02&&py<1.02)?1:0.1};
+  });
+  const world=J.map(([x,y,z])=>({x,y:-y,z:-z}));
+  return {lm,world};
+}
+function simStep(cam, subj, dir, amt){
+  const a=Math.min(1,Math.max(0.15,amt));
+  if(dir==='left') cam.pan-=2.5*a; if(dir==='right') cam.pan+=2.5*a;
+  if(dir==='up') cam.pitch+=2.5*a; if(dir==='down') cam.pitch-=2.5*a;
+  if(dir==='raise') cam.h+=0.07*a; if(dir==='lower') cam.h-=0.07*a;
+  if(dir==='closer') cam.d*=1-0.07*a; if(dir==='back') cam.d*=1+0.07*a;
+  if(dir==='rollCW') cam.roll+=1.5; if(dir==='rollCCW') cam.roll-=1.5;
+  if(dir==='turnL') subj.yaw+=6; if(dir==='turnR') subj.yaw-=6;
+  if(dir==='pose') subj.pose=subj.pose==='sit'?'stand':'sit';
+}
+
+</script>
+<script>
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+const $=id=>document.getElementById(id);
+const cv=$('view'), cx=cv.getContext('2d'), video=$('video');
+const W=cv.width, H=cv.height, ASPECT=W/H;
+const S={mode:null,style:'all',sel:'auto',pick:null,zoom:1,facing:'environment',auto:false,voice:false,follow:false,
+ landmarker:null,stream:null,sensor:null,m:null,smooth:null,seen:0,poseDiff:0,since:0,okSince:0,ready:false,shotDone:false,
+ sim:{cam:{x:.4,h:1.55,d:3.4,pan:3,pitch:0,roll:5},subj:{pose:'stand',yaw:0}},lastSay:'',sayAt:0,lastStep:0,lastVideo:-1,blob:null,ev:null};
+
+/* ---------- tilt sensor ---------- */
+function onOrient(e){
+  if(e.beta==null||e.gamma==null)return;
+  const b=e.beta*D2R,g=e.gamma*D2R;
+  const ux=-Math.cos(b)*Math.sin(g), uy=Math.sin(b), uz=Math.cos(b)*Math.cos(g);
+  const roll=Math.atan2(-ux,uy)/D2R;
+  let pitch=Math.asin(Math.max(-1,Math.min(1,-uz)))/D2R; if(S.facing==='user')pitch=-pitch;
+  const o=S.sensor||{roll,pitch};
+  S.sensor={roll:o.roll+(roll-o.roll)*.25,pitch:o.pitch+(pitch-o.pitch)*.25};
+}
+async function startSensor(){
+  try{
+    const D=window.DeviceOrientationEvent; if(!D)return;
+    if(D.requestPermission && await D.requestPermission()!=='granted')return;
+    addEventListener('deviceorientation',onOrient);
+  }catch(e){}
+}
+/* ---------- camera and model ---------- */
+async function openStream(){
+  S.stream?.getTracks().forEach(t=>t.stop());
+  S.stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:S.facing,width:{ideal:1920},height:{ideal:1440}}});
+  video.srcObject=S.stream; await video.play(); S.lastVideo=-1;
+}
+async function loadModel(){
+  if(S.landmarker)return;
+  const v=await import(MP+'/vision_bundle.mjs');
+  const files=await v.FilesetResolver.forVisionTasks(MP+'/wasm');
+  const make=delegate=>v.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numPoses:1});
+  try{S.landmarker=await make('GPU')}catch(e){S.landmarker=await make('CPU')}
+}
+$('goCam').onclick=async()=>{
+  const err=$('err'); err.textContent='';
+  if(!navigator.mediaDevices?.getUserMedia){
+    err.textContent=(!isSecureContext||!/^https?:$/.test(location.protocol))
+      ?'The camera needs an https link, but this page was opened from '+location.protocol+'. Upload the file to a website and open it from that link.'
+      :'This browser cannot use the camera. Open the link directly in Chrome or Safari, not inside a chat app.';
+    return}
+  const sensor=startSensor();           // iOS needs the request directly from a tap
+  try{err.textContent='Opening camera…';await sensor;await openStream()}
+  catch(e){
+    const why={NotAllowedError:'Camera permission is blocked. Tap the icon beside the address bar > Permissions > Camera > Allow, then reload. Also check your phone allows Chrome to use the camera.',
+      NotFoundError:'No camera found on this device',NotReadableError:'Another app is using the camera. Close it and try again.'}[e.name]||'Could not open the camera';
+    err.textContent=why+' (code: '+e.name+')';return}
+  try{err.textContent='Loading pose detector (needs internet the first time)…';await loadModel()}
+  catch(e){err.textContent='Could not load the pose detector. Check your internet and tap Open camera again.';return}
+  err.textContent=''; begin('cam');
+};
+$('goDemo').onclick=()=>begin('demo');
+function begin(mode){S.mode=mode;$('start').hidden=true;$('pad').hidden=mode!=='demo';$('flip').hidden=mode==='demo';resetPick();requestAnimationFrame(loop)}
+
+/* ---------- buttons ---------- */
+function resetPick(){S.pick=null;S.since=0;S.okSince=0;S.ready=false;S.shotDone=false}
+function drawPresets(){
+  const list=[{id:'auto',name:'Auto select'},...PRESETS.filter(p=>S.style==='all'||p.style===S.style)];
+  $('presets').replaceChildren(...list.map(p=>{const b=document.createElement('button');
+    b.textContent=p.dist?`${p.name} · ${p.pose==='any'?DIST_NAME[p.dist]:POSE_NAME[p.pose]+' '+DIST_NAME[p.dist]}`:p.name;
+    b.dataset.id=p.id;b.setAttribute('aria-pressed',S.sel===p.id);
+    b.onclick=()=>{S.sel=p.id;resetPick();drawPresets()};return b}));
+}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{S.style=b.dataset.s;S.sel='auto';resetPick();
+  document.querySelectorAll('[data-s]').forEach(x=>x.setAttribute('aria-pressed',x===b));drawPresets()});
+$('next').onclick=()=>{
+  if(!S.m)return; const r=rankPresets(S.m,S.style), cur=current();
+  const order=PRESETS.filter(p=>r.includes(p)); const i=order.indexOf(cur);
+  S.sel=order[(i+1)%order.length].id; S.okSince=0;S.ready=false;drawPresets();
+  $('presets').querySelector(`[data-id="${S.sel}"]`)?.scrollIntoView({inline:'center',block:'nearest'});
+};
+$('zoom').onclick=()=>{S.zoom=S.zoom===1?2:1;$('zoom').textContent=S.zoom+'x';S.smooth=null};
+$('flip').onclick=async()=>{S.facing=S.facing==='user'?'environment':'user';S.sensor=null;S.smooth=null;
+  try{await openStream()}catch(e){S.facing=S.facing==='user'?'environment':'user';await openStream()}};
+for(const k of ['auto','voice'])$(k).onclick=()=>{S[k]=!S[k];$(k).setAttribute('aria-pressed',S[k])};
+$('follow').onclick=()=>{S.follow=!S.follow;$('follow').setAttribute('aria-pressed',S.follow)};
+document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>simStep(S.sim.cam,S.sim.subj,b.dataset.d,1));
+const current=()=>S.sel==='auto'?S.pick:PRESETS.find(p=>p.id===S.sel);
+
+/* ---------- frame ---------- */
+function crop(){
+  const vw=video.videoWidth,vh=video.videoHeight;
+  let cw=vw,ch=vw/ASPECT; if(ch>vh){ch=vh;cw=vh*ASPECT}
+  cw/=S.zoom;ch/=S.zoom; return {vw,vh,cw,ch,sx:(vw-cw)/2,sy:(vh-ch)/2};
+}
+const focal=()=>{if(S.mode==='demo')return S.zoom/(2*Math.tan(34*D2R));const c=crop();return Math.max(c.vw,c.vh)/(2*Math.tan(LONG_FOV/2*D2R))/c.ch};
+function smooth(lm,world){
+  const o=S.smooth, a=.45, mix=(n,p)=>{const r={};for(const k of ['x','y','z','visibility'])if(n[k]!=null)r[k]=p?p[k]+(n[k]-p[k])*a:n[k];return r};
+  S.smooth={lm:lm.map((q,i)=>mix(q,o?.lm[i])),world:world.map((q,i)=>mix(q,o?.world[i]))};
+  return S.smooth;
+}
+let det=null;
+function readFrame(now){
+  if(S.mode==='demo'){
+    const s=simProject(simSubject(S.sim.subj.pose,S.sim.subj.yaw),S.sim.cam,focal(),ASPECT);
+    drawDemo(s.lm); return measure(s.lm,s.world);
+  }
+  if(video.readyState<2)return null;
+  const c=crop(), mirror=S.facing==='user';
+  cx.save(); if(mirror){cx.translate(W,0);cx.scale(-1,1)}
+  cx.drawImage(video,c.sx,c.sy,c.cw,c.ch,0,0,W,H); cx.restore();
+  if(video.currentTime!==S.lastVideo){
+    S.lastVideo=video.currentTime;
+    const r=S.landmarker.detectForVideo(video,now);
+    if(r.landmarks?.length){
+      const lm=r.landmarks[0].map(q=>{const x=(q.x*c.vw-c.sx)/c.cw;return{x:mirror?1-x:x,y:(q.y*c.vh-c.sy)/c.ch,visibility:q.visibility}});
+      const s=smooth(lm,r.worldLandmarks[0]); det=measure(s.lm,s.world);
+    } else {det=null;S.smooth=null}
+  }
+  return det;
+}
+function drawDemo(lm){
+  cx.fillStyle='#c9c4ba';cx.fillRect(0,0,W,H);
+  const f=focal(),c=S.sim.cam,hy=horizonY(c.pitch,f);
+  cx.save();cx.translate(W/2,H/2);cx.rotate(-c.roll*D2R);cx.fillStyle='#8d877d';cx.fillRect(-W*2,(hy-.5)*H,W*4,H*3);cx.restore();
+  const P=i=>[lm[i].x*W,lm[i].y*H], size=Math.abs(lm[0].y-(lm[11].y+lm[12].y)/2)*H;
+  cx.lineCap='round';cx.lineJoin='round';
+  const bone=(ids,col,w)=>{cx.strokeStyle=col;cx.lineWidth=w;cx.beginPath();ids.forEach((i,n)=>n?cx.lineTo(...P(i)):cx.moveTo(...P(i)));cx.stroke()};
+  bone([23,25,27],'#33414d',size*.5);bone([24,26,28],'#3d4d5b',size*.5);
+  cx.fillStyle='#e9e6df';cx.beginPath();[11,12,24,23].forEach((i,n)=>n?cx.lineTo(...P(i)):cx.moveTo(...P(i)));cx.fill();
+  bone([11,12,24,23,11],'#e9e6df',size*.35);bone([11,13,15],'#b98a72',size*.26);bone([12,14,16],'#b98a72',size*.26);
+  cx.fillStyle='#b98a72';cx.beginPath();cx.arc(...P(0),size*.62,0,7);cx.fill();
+  cx.fillStyle='#222';for(const i of [2,5]){cx.beginPath();cx.arc(...P(i),size*.06,0,7);cx.fill()}
+}
+
+/* ---------- guidance graphics ---------- */
+function arrow(x,y,ang,len,color){
+  cx.save();cx.translate(x,y);cx.rotate(ang);cx.beginPath();
+  const l=len,w=len*.5;
+  cx.moveTo(l*.6,0);cx.lineTo(0,-w*.8);cx.lineTo(0,-w*.32);cx.lineTo(-l*.6,-w*.32);cx.lineTo(-l*.6,w*.32);cx.lineTo(0,w*.32);cx.lineTo(0,w*.8);cx.closePath();
+  cx.lineWidth=8;cx.strokeStyle='rgba(0,0,0,.55)';cx.stroke();cx.fillStyle=color;cx.fill();cx.restore();
+}
+function label(t,x,y,color){cx.font='700 30px system-ui,sans-serif';cx.textAlign='center';cx.lineWidth=7;cx.strokeStyle='rgba(0,0,0,.65)';cx.strokeText(t,x,y);cx.fillStyle=color;cx.fillText(t,x,y)}
+function guide(p,ev,now){
+  const col=S.ready?'#2ee07a':'#ffc53d', b=Math.sin(now/180)*10;
+  cx.strokeStyle='rgba(255,255,255,.3)';cx.lineWidth=1.5;cx.beginPath();
+  for(const i of [1,2]){cx.moveTo(W*i/3,0);cx.lineTo(W*i/3,H);cx.moveTo(0,H*i/3);cx.lineTo(W,H*i/3)}cx.stroke();
+  // target box: head to the bottom of the measured span
+  const full=p.dist==='full'||p.dist==='far';
+  const m=S.m, eyeOff=m?(m.eye.y-m.headTop.y)/Math.max(.01,spanOf(m,p.dist)):.1;
+  const top=full?p.ay-p.size:p.ay-p.size*eyeOff, bh=p.size*H, bw=Math.min(W*.8,bh*(p.dist==='close'?1.1:full?(p.pose==='sit'?.65:.36):.6));
+  const gx=p.ax*W-bw/2, gy=top*H, k=Math.min(46,bw/3);
+  cx.strokeStyle=col;cx.lineWidth=5;cx.beginPath();
+  for(const [x,y,dx,dy] of [[gx,gy,1,1],[gx+bw,gy,-1,1],[gx,gy+bh,1,-1],[gx+bw,gy+bh,-1,-1]]){cx.moveTo(x+dx*k,y);cx.lineTo(x,y);cx.lineTo(x,y+dy*k)}cx.stroke();
+  cx.setLineDash([10,8]);cx.lineWidth=4;cx.beginPath();cx.arc(p.ax*W,p.ay*H,26,0,7);cx.stroke();cx.setLineDash([]);
+  if(ev){cx.fillStyle=col;cx.beginPath();cx.arc(ev.anchor.x*W,ev.anchor.y*H,11,0,7);cx.fill()}
+  if(S.sensor||S.mode==='demo'){
+    const s=S.mode==='demo'?S.sim.cam:S.sensor;
+    cx.save();cx.translate(W/2,H/2);cx.rotate((p.roll-s.roll)*D2R);cx.strokeStyle=Math.abs(p.roll-s.roll)<(p.roll?4:2.5)?'#2ee07a':'#fff';cx.lineWidth=3;
+    cx.beginPath();cx.moveTo(-130,0);cx.lineTo(-50,0);cx.moveTo(50,0);cx.lineTo(130,0);cx.stroke();cx.restore();
+  }
+  if(!ev)return;
+  if(S.ready){cx.strokeStyle='#2ee07a';cx.lineWidth=14;cx.strokeRect(7,7,W-14,H-14);label('✓ Perfect angle, shoot!',W/2,70,'#2ee07a');return}
+  const c=ev.checks.find(c=>!c.ok); if(!c)return;
+  const d=c.dir, mx=W/2,my=H/2;
+  if(d==='left'){arrow(80-b,my,Math.PI,110,col);label('Pan left',110,my+90,col)}
+  if(d==='right'){arrow(W-80+b,my,0,110,col);label('Pan right',W-110,my+90,col)}
+  if(d==='up'){arrow(mx,100-b,-Math.PI/2,110,col);label('Tilt up',mx,215,col)}
+  if(d==='down'){arrow(mx,H-110+b,Math.PI/2,110,col);label('Tilt down',mx,H-195,col)}
+  if(d==='raise'||d==='lower'){const up=d==='raise',a=up?-Math.PI/2:Math.PI/2,y=up?120:H-130,o=up?-b:b;
+    for(const x of [90,W-90])arrow(x,y+o,a,110,col);label(up?'Raise the whole phone':'Lower the whole phone',mx,up?y+130:y-110,col)}
+  if(d==='closer'||d==='back'){const inw=d==='closer';
+    for(const [x,y] of [[110,150],[W-110,150],[110,H-150],[W-110,H-150]]){const a=Math.atan2(my-y,mx-x)+(inw?0:Math.PI);arrow(x+Math.cos(a)*b,y+Math.sin(a)*b,a,90,col)}
+    label(inw?'Walk closer':'Step back',mx,H-60,col)}
+  if(d.startsWith('roll')||d.startsWith('turn')){const cw=d==='rollCW'||d==='turnR',r=150,cy=d.startsWith('roll')?my:H*.72;
+    cx.save();cx.translate(mx,cy);if(!cw)cx.scale(-1,1);cx.strokeStyle=col;cx.lineWidth=18;cx.beginPath();
+    if(d.startsWith('roll'))cx.arc(0,0,r,-2.5,-.7);else cx.ellipse(0,0,r,50,0,2.9,.5,true);cx.stroke();
+    if(d.startsWith('roll'))arrow(r*Math.cos(-.65),r*Math.sin(-.65),.9,70,col);else arrow(r*Math.cos(.45),50*Math.sin(.45),-.35,70,col);cx.restore();
+    label(d.startsWith('roll')?'Rotate camera':'Model turns',mx,d.startsWith('roll')?my-185:cy+120,col)}
+  if(d==='pose')label(c.text,mx,H*.8,col);
+}
+const CHIP={pose:'Pose',view:'Side',roll:'Level',feet:'Feet',size:'Distance',height:'Cam height',x:'Left/right',y:'Up/down'};
+let uiAt=0;
+function setMsg(a,b,go){const m=$('msg');m.firstChild.textContent=a;m.lastChild.textContent=b;m.classList.toggle('go',!!go)}
+function say(t,now){if(!S.voice||!window.speechSynthesis||now-S.sayAt<2500||(t===S.lastSay&&now-S.sayAt<6000))return;
+  S.lastSay=t;S.sayAt=now;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';speechSynthesis.speak(u)}
+
+function loop(now){
+  requestAnimationFrame(loop);
+  if(!$('result').hidden)return;
+  const m=readFrame(now); S.m=m&&m.valid?m:null;
+  if(S.m)S.seen=now;
+  if(S.sel==='auto'){
+    if(S.m){
+      if(!S.since)S.since=now;
+      if(!S.pick&&now-S.since>800){S.pick=rankPresets(S.m,S.style)[0];S.pickPose=S.m.pose}
+      else if(S.pick&&S.m.pose!=='unknown'&&S.pickPose!=='unknown'&&S.m.pose!==S.pickPose&&S.pick.pose!==S.m.pose){
+        if(!S.poseDiff)S.poseDiff=now; else if(now-S.poseDiff>1500&&S.pick.pose==='any')resetPick();
+        else if(now-S.poseDiff>4000)resetPick();
+      } else S.poseDiff=0;
+    } else if(now-S.seen>2000)resetPick();
+  }
+  const p=current(); let ev=null;
+  const sensor=S.mode==='demo'?S.sim.cam:S.sensor;
+  if(S.m&&p)ev=evaluate(S.m,p,sensor,focal(),S.ready);
+  S.ev=ev;
+  if(ev?.ok){if(!S.okSince)S.okSince=now}else{S.okSince=0;S.shotDone=false}
+  S.ready=!!S.okSince&&now-S.okSince>450;
+  if(p)guide(p,ev,now);
+  $('shot').classList.toggle('go',S.ready);
+  if(now-uiAt>150){uiAt=now;
+    if(!S.m){setMsg('No model detected','Get the face and shoulders into the frame');$('chips').replaceChildren()}
+    else if(!p)setMsg('Choosing an angle…','Hold still for a moment');
+    else{
+      const c=ev.checks.find(c=>!c.ok), main=S.ready?'Perfect angle, shoot!':c?c.text:'Hold steady';
+      setMsg(main,`${STYLE_NAME[p.style]} · ${p.name} · ${CAM_NAME[p.cam]} · ${p.tip}${sensor?'':' · no tilt sensor'}${(p.dist==='close'&&S.zoom===1)?' · try 2x':''}`,S.ready);
+      say(main,now);
+      $('chips').replaceChildren(...[...ev.checks.map(c=>{const s=document.createElement('span');s.textContent=(c.ok?'✓ ':'• ')+CHIP[c.key];if(c.ok)s.className='ok';return s}),
+        Object.assign(document.createElement('span'),{textContent:ev.score+'/100',className:ev.ok?'ok':''})]);
+    }
+  }
+  if(S.mode==='demo'&&S.follow&&!S.m&&now-S.lastStep>60){S.lastStep=now;simStep(S.sim.cam,S.sim.subj,'back',1)}
+  if(S.mode==='demo'&&S.follow&&ev&&!ev.ok&&now-S.lastStep>60){S.lastStep=now;const c=ev.checks.find(c=>!c.ok);simStep(S.sim.cam,S.sim.subj,c.dir,(Math.abs(c.err)/c.tol-1)/2)}
+  if(S.auto&&S.ready&&!S.shotDone&&now-S.okSince>1200){S.shotDone=true;capture()}
+}
+/* ---------- capture ---------- */
+function capture(){
+  const o=document.createElement('canvas');
+  if(S.mode==='demo'){o.width=W;o.height=H;const s=simProject(simSubject(S.sim.subj.pose,S.sim.subj.yaw),S.sim.cam,focal(),ASPECT);drawDemo(s.lm);o.getContext('2d').drawImage(cv,0,0)}
+  else{const c=crop();o.width=Math.round(c.cw);o.height=Math.round(c.ch);o.getContext('2d').drawImage(video,c.sx,c.sy,c.cw,c.ch,0,0,o.width,o.height)}
+  o.toBlob(b=>{S.blob=b;URL.revokeObjectURL($('photo').src);$('photo').src=URL.createObjectURL(b);$('result').hidden=false},'image/jpeg',.94);
+}
+$('shot').onclick=capture;
+$('again').onclick=()=>{$('result').hidden=true;S.okSince=0;S.ready=false};
+$('save').onclick=async()=>{
+  const name='angle-'+Date.now()+'.jpg', file=new File([S.blob],name,{type:'image/jpeg'});
+  if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e.name==='AbortError')return}}
+  const a=document.createElement('a');a.href=$('photo').src;a.download=name;a.click();
+};
+drawPresets();
+</script></body></html>
